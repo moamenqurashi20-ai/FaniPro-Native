@@ -1,0 +1,1463 @@
+name: Build Fani Pro Native AAB & APK
+
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Setup Android SDK & Gradle Wrapper
+        run: |
+          export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          mkdir -p "$GITHUB_WORKSPACE/native_app"
+          cd "$GITHUB_WORKSPACE/native_app"
+          gradle wrapper --gradle-version 8.9
+
+      - name: Create Native Android Project Structure
+        run: |
+          cd "$GITHUB_WORKSPACE/native_app"
+          mkdir -p app/src/main/java/com/pro/ap4016842/skn
+          mkdir -p app/src/main/res/layout
+          mkdir -p app/src/main/res/values
+          mkdir -p app/src/main/res/drawable
+          mkdir -p app/src/main/res/font
+
+          for folder in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
+            mkdir -p "app/src/main/res/$folder"
+            if [ -f "$GITHUB_WORKSPACE/icon.png" ]; then
+              cp "$GITHUB_WORKSPACE/icon.png" "app/src/main/res/$folder/ic_launcher.png"
+            elif [ -f "$GITHUB_WORKSPACE/splash.png" ]; then
+              cp "$GITHUB_WORKSPACE/splash.png" "app/src/main/res/$folder/ic_launcher.png"
+            fi
+          done
+
+          if [ -f "$GITHUB_WORKSPACE/splash.png" ]; then
+            cp "$GITHUB_WORKSPACE/splash.png" "app/src/main/res/drawable/splash_logo.png"
+          elif [ -f "$GITHUB_WORKSPACE/icon.png" ]; then
+            cp "$GITHUB_WORKSPACE/icon.png" "app/src/main/res/drawable/splash_logo.png"
+          fi
+
+      - name: Prepare Signing Key
+        run: |
+          KEY_PATH=$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f \( -name "my-key.jks" -o -name "*.jks" \) | head -n 1)
+          if [ -z "$KEY_PATH" ]; then
+            echo "ERROR: my-key.jks not found in repository!"
+            exit 1
+          fi
+          cp "$KEY_PATH" "$GITHUB_WORKSPACE/native_app/app/upload-keystore.jks"
+          ACTUAL_ALIAS=$(keytool -list -v -keystore "$GITHUB_WORKSPACE/native_app/app/upload-keystore.jks" -storepass FaniPro2026 | grep "Alias name:" | head -n 1 | awk '{print $3}')
+          if [ -z "$ACTUAL_ALIAS" ]; then ACTUAL_ALIAS="upload"; fi
+
+          cat << EOF > "$GITHUB_WORKSPACE/native_app/key.properties"
+          storePassword=FaniPro2026
+          keyPassword=FaniPro2026
+          keyAlias=$ACTUAL_ALIAS
+          storeFile=upload-keystore.jks
+          EOF
+
+      - name: Write Gradle Configurations
+        run: |
+          cd "$GITHUB_WORKSPACE/native_app"
+
+          cat << 'EOF' > settings.gradle.kts
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "FaniProNative"
+          include(":app")
+          EOF
+
+          cat << 'EOF' > build.gradle.kts
+          plugins {
+              id("com.android.application") version "8.6.1" apply false
+              id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          kotlin.code.style=official
+          android.nonTransitiveRClass=true
+          EOF
+
+          cat << 'EOF' > app/build.gradle.kts
+          import java.util.Properties
+          import java.io.FileInputStream
+
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          val keystoreProperties = Properties()
+          val keystorePropertiesFile = rootProject.file("key.properties")
+          if (keystorePropertiesFile.exists()) {
+              keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+          }
+
+          android {
+              namespace = "com.pro.ap4016842.skn"
+              compileSdk = 35
+
+              defaultConfig {
+                  applicationId = "com.pro.ap4016842.skn"
+                  minSdk = 24
+                  targetSdk = 35
+                  versionCode = 24
+                  versionName = "1.7.0"
+                  multiDexEnabled = true
+              }
+
+              signingConfigs {
+                  create("release") {
+                      keyAlias = keystoreProperties.getProperty("keyAlias")
+                      keyPassword = keystoreProperties.getProperty("keyPassword")
+                      storeFile = file(keystoreProperties.getProperty("storeFile"))
+                      storePassword = keystoreProperties.getProperty("storePassword")
+                  }
+              }
+
+              buildTypes {
+                  release {
+                      signingConfig = signingConfigs.getByName("release")
+                      isMinifyEnabled = true
+                      isShrinkResources = true
+                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("com.google.android.material:material:1.12.0")
+              implementation("androidx.constraintlayout:constraintlayout:2.1.4")
+              implementation("androidx.recyclerview:recyclerview:1.3.2")
+              implementation("androidx.cardview:cardview:1.0.0")
+              implementation("com.google.android.gms:play-services-ads:23.4.0")
+              implementation("com.onesignal:OneSignal:[5.1.24, 5.99.99]")
+              implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("com.google.code.gson:gson:2.11.0")
+              implementation("com.github.bumptech.glide:glide:4.16.0")
+          }
+          EOF
+
+          cat << 'EOF' > app/proguard-rules.pro
+          -keep class com.google.android.gms.ads.** { *; }
+          -keep class com.onesignal.** { *; }
+          -dontwarn com.onesignal.**
+          -dontwarn com.google.android.gms.**
+          EOF
+
+      - name: Write AndroidManifest, Colors & Themes
+        run: |
+          cd "$GITHUB_WORKSPACE/native_app"
+
+          cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="com.google.android.gms.permission.AD_ID" />
+
+              <application
+                  android:name=".FaniApplication"
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="فني برو"
+                  android:supportsRtl="true"
+                  android:usesCleartextTraffic="true"
+                  android:theme="@style/Theme.FaniPro">
+
+                  <meta-data
+                      android:name="com.google.android.gms.ads.APPLICATION_ID"
+                      android:value="ca-app-pub-4314198432903878~9275491183" />
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <activity
+                      android:name=".ArticlesActivity"
+                      android:exported="false"
+                      android:screenOrientation="portrait" />
+
+                  <activity
+                      android:name=".ArticleDetailActivity"
+                      android:exported="false"
+                      android:screenOrientation="portrait" />
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/colors.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="primary_diploma">#6366F1</color>
+              <color name="primary_diploma_dark">#4338CA</color>
+              <color name="primary_naql">#059669</color>
+              <color name="primary_naql_dark">#065F46</color>
+              <color name="primary_institutes">#0284C7</color>
+              <color name="primary_institutes_dark">#0369A1</color>
+              <color name="bg_light">#F1F5F9</color>
+              <color name="surface_white">#FFFFFF</color>
+              <color name="text_dark">#1E293B</color>
+              <color name="text_muted">#64748B</color>
+              <color name="gold_accent">#F59E0B</color>
+              <color name="raffle_dark">#1E1B4B</color>
+          </resources>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/values/themes.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="Theme.FaniPro" parent="Theme.Material3.Light.NoActionBar">
+                  <item name="colorPrimary">@color/primary_diploma</item>
+                  <item name="colorPrimaryDark">@color/primary_diploma_dark</item>
+                  <item name="android:windowBackground">@color/bg_light</item>
+                  <item name="android:statusBarColor">@color/primary_diploma_dark</item>
+              </style>
+          </resources>
+          EOF
+      - name: Write Native XML Layouts & Vector Drawables
+        run: |
+          cd "$GITHUB_WORKSPACE/native_app"
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_raffle_gradient.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient
+                  android:angle="135"
+                  android:startColor="#2E1065"
+                  android:centerColor="#1E1B4B"
+                  android:endColor="#0F172A" />
+              <corners android:radius="16dp" />
+              <stroke android:width="2dp" android:color="#FBBF24" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_pill_gold.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient
+                  android:angle="0"
+                  android:startColor="#FDE047"
+                  android:endColor="#F59E0B" />
+              <corners android:radius="12dp" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/drawable/bg_header_diploma.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android">
+              <gradient
+                  android:angle="135"
+                  android:startColor="#4338CA"
+                  android:endColor="#6366F1" />
+          </shape>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_main.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              xmlns:ads="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:background="@color/bg_light">
+
+              <!-- الهيدر العلوي -->
+              <LinearLayout
+                  android:id="@+id/topHeaderBar"
+                  android:layout_width="match_parent"
+                  android:layout_height="58dp"
+                  android:background="@drawable/bg_header_diploma"
+                  android:gravity="center_vertical"
+                  android:paddingHorizontal="12dp"
+                  android:elevation="4dp">
+
+                  <ImageView
+                      android:layout_width="36dp"
+                      android:layout_height="36dp"
+                      android:src="@mipmap/ic_launcher"
+                      android:background="@android:color/white"
+                      android:padding="2dp"
+                      android:contentDescription="شعار فني برو" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:layout_marginStart="10dp"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="تطبيق فني برو"
+                          android:textColor="@android:color/white"
+                          android:textSize="15sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/tvStageSubtitle"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:text="الصف الثالث • الصف الخامس"
+                          android:textColor="#E0E7FF"
+                          android:textSize="11sp" />
+                  </LinearLayout>
+
+                  <com.google.android.material.button.MaterialButton
+                      android:id="@+id/btnSwitchStage"
+                      style="@style/Widget.Material3.Button.TonalButton"
+                      android:layout_width="wrap_content"
+                      android:layout_height="36dp"
+                      android:text="تغيير المرحلة"
+                      android:textSize="11sp"
+                      android:textStyle="bold"
+                      android:textColor="@android:color/white"
+                      app:backgroundTint="#33FFFFFF"
+                      app:cornerRadius="50dp"
+                      android:paddingHorizontal="12dp"
+                      android:insetTop="0dp"
+                      android:insetBottom="0dp" />
+              </LinearLayout>
+
+              <!-- الشريط المتحرك -->
+              <LinearLayout
+                  android:id="@+id/tickerContainer"
+                  android:layout_width="match_parent"
+                  android:layout_height="34dp"
+                  android:background="#1E1B4B"
+                  android:gravity="center_vertical"
+                  android:paddingHorizontal="10dp">
+
+                  <TextView
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="دفعة 2027"
+                      android:textColor="@android:color/white"
+                      android:textSize="10sp"
+                      android:textStyle="bold"
+                      android:background="#D97706"
+                      android:paddingHorizontal="8dp"
+                      android:paddingVertical="2dp" />
+
+                  <TextView
+                      android:id="@+id/tvMarquee"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:layout_marginStart="8dp"
+                      android:singleLine="true"
+                      android:ellipsize="marquee"
+                      android:marqueeRepeatLimit="marquee_forever"
+                      android:focusable="true"
+                      android:focusableInTouchMode="true"
+                      android:text="أهلاً بك في التطبيق الأول للتعليم الفني في مصر 🇪🇬 .. جميع المذكرات والمراجعات والشروحات والأدوات في مكان واحد!"
+                      android:textColor="#FEF3C7"
+                      android:textSize="11.5sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <!-- المحتوى القابل للتمرير -->
+              <androidx.core.widget.NestedScrollView
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
+                  android:fillViewport="true">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical"
+                      android:padding="12dp">
+
+                      <!-- كارت سحب فني برو الذهبي -->
+                      <LinearLayout
+                          android:id="@+id/cardRaffleGift"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:background="@drawable/bg_raffle_gradient"
+                          android:orientation="horizontal"
+                          android:gravity="center_vertical"
+                          android:padding="12dp"
+                          android:layout_marginBottom="12dp"
+                          android:clickable="true"
+                          android:focusable="true">
+
+                          <TextView
+                              android:layout_width="46dp"
+                              android:layout_height="46dp"
+                              android:background="@drawable/bg_pill_gold"
+                              android:gravity="center"
+                              android:text="🎁"
+                              android:textSize="22sp" />
+
+                          <LinearLayout
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:layout_marginHorizontal="10dp"
+                              android:orientation="vertical">
+
+                              <TextView
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="هدية مجانية كل 14 يوم"
+                                  android:textColor="#6EE7B7"
+                                  android:textSize="10sp"
+                                  android:textStyle="bold" />
+
+                              <TextView
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="سحب فني برو على الهدايا والكاش"
+                                  android:textColor="@android:color/white"
+                                  android:textSize="13.5sp"
+                                  android:textStyle="bold" />
+
+                              <TextView
+                                  android:layout_width="wrap_content"
+                                  android:layout_height="wrap_content"
+                                  android:text="اكسب أدواتك الدراسية أو قيمتها كاش مجاناً!"
+                                  android:textColor="#FDE047"
+                                  android:textSize="11sp" />
+                          </LinearLayout>
+
+                          <TextView
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:background="@drawable/bg_pill_gold"
+                              android:paddingHorizontal="12dp"
+                              android:paddingVertical="7dp"
+                              android:text="اشترك ←"
+                              android:textColor="#1E1B4B"
+                              android:textSize="11.5sp"
+                              android:textStyle="bold" />
+                      </LinearLayout>
+
+                      <!-- شبكة أقسام المرحلة -->
+                      <androidx.recyclerview.widget.RecyclerView
+                          android:id="@+id/rvSections"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:nestedScrollingEnabled="false" />
+
+                      <!-- كارت خدمات الوزارة -->
+                      <com.google.android.material.card.MaterialCardView
+                          android:id="@+id/cardMinistry"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="10dp"
+                          app:cardCornerRadius="14dp"
+                          app:cardBackgroundColor="#1E293B"
+                          app:strokeColor="#6366F1"
+                          app:strokeWidth="1dp">
+
+                          <LinearLayout
+                              android:layout_width="match_parent"
+                              android:layout_height="wrap_content"
+                              android:orientation="horizontal"
+                              android:gravity="center_vertical"
+                              android:padding="12dp">
+
+                              <TextView
+                                  android:layout_width="40dp"
+                                  android:layout_height="40dp"
+                                  android:gravity="center"
+                                  android:text="🏛️"
+                                  android:textSize="20sp" />
+
+                              <LinearLayout
+                                  android:layout_width="0dp"
+                                  android:layout_height="wrap_content"
+                                  android:layout_weight="1"
+                                  android:layout_marginStart="10dp"
+                                  android:orientation="vertical">
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:text="وزارة التربية والتعليم - الموقع الرسمي"
+                                      android:textColor="@android:color/white"
+                                      android:textSize="13sp"
+                                      android:textStyle="bold" />
+
+                                  <TextView
+                                      android:layout_width="wrap_content"
+                                      android:layout_height="wrap_content"
+                                      android:text="بوابة الخدمات والقرارات الرسمية"
+                                      android:textColor="#94A3B8"
+                                      android:textSize="11sp" />
+                              </LinearLayout>
+                          </LinearLayout>
+                      </com.google.android.material.card.MaterialCardView>
+
+                  </LinearLayout>
+              </androidx.core.widget.NestedScrollView>
+
+              <!-- بانر AdMob في الأسفل بأمان تام -->
+              <FrameLayout
+                  android:id="@+id/adBannerContainer"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="@color/surface_white"
+                  android:elevation="6dp" />
+
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/item_section_card.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <com.google.android.material.card.MaterialCardView
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:id="@+id/cardRoot"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layout_margin="5dp"
+              app:cardCornerRadius="14dp"
+              app:cardElevation="3dp"
+              app:cardBackgroundColor="@color/surface_white"
+              app:strokeWidth="1dp"
+              app:strokeColor="#E2E8F0">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="vertical">
+
+                  <RelativeLayout
+                      android:id="@+id/bannerBox"
+                      android:layout_width="match_parent"
+                      android:layout_height="74dp"
+                      android:background="#6366F1"
+                      android:padding="8dp">
+
+                      <TextView
+                          android:id="@+id/tvTag"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_alignParentTop="true"
+                          android:layout_alignParentStart="true"
+                          android:background="#990F172A"
+                          android:paddingHorizontal="7dp"
+                          android:paddingVertical="2dp"
+                          android:text="3 و 5 سنوات"
+                          android:textColor="@android:color/white"
+                          android:textSize="9.5sp"
+                          android:textStyle="bold" />
+
+                      <TextView
+                          android:id="@+id/tvEmoji"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_centerInParent="true"
+                          android:text="📚"
+                          android:textSize="26sp" />
+                  </RelativeLayout>
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical"
+                      android:padding="9dp">
+
+                      <TextView
+                          android:id="@+id/tvTitle"
+                          android:layout_width="match_parent"
+                          android:layout_height="40dp"
+                          android:text="مكتبة المذكرات والمراجعات 2027"
+                          android:textColor="@color/text_dark"
+                          android:textSize="12sp"
+                          android:textStyle="bold"
+                          android:maxLines="2"
+                          android:ellipsize="end" />
+
+                      <LinearLayout
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="6dp"
+                          android:gravity="center_vertical"
+                          android:orientation="horizontal">
+
+                          <TextView
+                              android:id="@+id/tvViews"
+                              android:layout_width="0dp"
+                              android:layout_height="wrap_content"
+                              android:layout_weight="1"
+                              android:text="👁 86.4K"
+                              android:textColor="@color/text_muted"
+                              android:textSize="10sp"
+                              android:textStyle="bold" />
+
+                          <TextView
+                              android:id="@+id/tvActionBtn"
+                              android:layout_width="wrap_content"
+                              android:layout_height="wrap_content"
+                              android:background="#4F46E5"
+                              android:paddingHorizontal="9dp"
+                              android:paddingVertical="3dp"
+                              android:text="تصفح ←"
+                              android:textColor="@android:color/white"
+                              android:textSize="10sp"
+                              android:textStyle="bold" />
+                      </LinearLayout>
+                  </LinearLayout>
+              </LinearLayout>
+          </com.google.android.material.card.MaterialCardView>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_articles.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:background="@color/bg_light">
+
+              <LinearLayout
+                  android:id="@+id/articlesHeader"
+                  android:layout_width="match_parent"
+                  android:layout_height="56dp"
+                  android:background="@drawable/bg_header_diploma"
+                  android:gravity="center_vertical"
+                  android:paddingHorizontal="12dp">
+
+                  <ImageButton
+                      android:id="@+id/btnBackArticles"
+                      android:layout_width="38dp"
+                      android:layout_height="38dp"
+                      android:background="?attr/selectableItemBackgroundBorderless"
+                      android:src="@android:drawable/ic_media_previous"
+                      app:tint="@android:color/white"
+                      android:contentDescription="رجوع" />
+
+                  <TextView
+                      android:id="@+id/tvSectionHeaderTitle"
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:layout_marginStart="8dp"
+                      android:text="المذكرات والمراجعات"
+                      android:textColor="@android:color/white"
+                      android:textSize="15sp"
+                      android:textStyle="bold"
+                      android:singleLine="true" />
+              </LinearLayout>
+
+              <ProgressBar
+                  android:id="@+id/progressArticles"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center"
+                  android:layout_marginTop="40dp" />
+
+              <TextView
+                  android:id="@+id/tvEmptyArticles"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:padding="24dp"
+                  android:gravity="center"
+                  android:visibility="gone"
+                  android:text="جاري إضافة المحتوى قريباً.."
+                  android:textColor="@color/text_muted"
+                  android:textSize="14sp"
+                  android:textStyle="bold" />
+
+              <androidx.recyclerview.widget.RecyclerView
+                  android:id="@+id/rvArticlesList"
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
+                  android:padding="10dp" />
+
+              <FrameLayout
+                  android:id="@+id/adBannerArticles"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="@color/surface_white" />
+          </LinearLayout>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/item_article.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <com.google.android.material.card.MaterialCardView
+              xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="wrap_content"
+              android:layout_marginBottom="10dp"
+              app:cardCornerRadius="14dp"
+              app:cardElevation="2dp"
+              app:cardBackgroundColor="@color/surface_white">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:orientation="horizontal"
+                  android:padding="12dp"
+                  android:gravity="center_vertical">
+
+                  <TextView
+                      android:layout_width="46dp"
+                      android:layout_height="46dp"
+                      android:background="#EEF2FF"
+                      android:gravity="center"
+                      android:text="📄"
+                      android:textSize="22sp" />
+
+                  <LinearLayout
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:layout_marginStart="12dp"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/tvArticleTitle"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="عنوان المذكرة أو المقال"
+                          android:textColor="@color/text_dark"
+                          android:textSize="13.5sp"
+                          android:textStyle="bold"
+                          android:maxLines="2"
+                          android:ellipsize="end" />
+
+                      <TextView
+                          android:id="@+id/tvArticleDate"
+                          android:layout_width="wrap_content"
+                          android:layout_height="wrap_content"
+                          android:layout_marginTop="4dp"
+                          android:text="اضغط لفتح المقال وتحميل الملف ←"
+                          android:textColor="#4F46E5"
+                          android:textSize="11sp"
+                          android:textStyle="bold" />
+                  </LinearLayout>
+              </LinearLayout>
+          </com.google.android.material.card.MaterialCardView>
+          EOF
+
+          cat << 'EOF' > app/src/main/res/layout/activity_article_detail.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:app="http://schemas.android.com/apk/res-auto"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:background="@color/surface_white">
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="56dp"
+                  android:background="@drawable/bg_header_diploma"
+                  android:gravity="center_vertical"
+                  android:paddingHorizontal="12dp">
+
+                  <ImageButton
+                      android:id="@+id/btnBackDetail"
+                      android:layout_width="38dp"
+                      android:layout_height="38dp"
+                      android:background="?attr/selectableItemBackgroundBorderless"
+                      android:src="@android:drawable/ic_media_previous"
+                      app:tint="@android:color/white"
+                      android:contentDescription="رجوع" />
+
+                  <TextView
+                      android:layout_width="0dp"
+                      android:layout_height="wrap_content"
+                      android:layout_weight="1"
+                      android:layout_marginStart="8dp"
+                      android:text="تفاصيل المذكرة والمراجعة"
+                      android:textColor="@android:color/white"
+                      android:textSize="15sp"
+                      android:textStyle="bold" />
+              </LinearLayout>
+
+              <ScrollView
+                  android:layout_width="match_parent"
+                  android:layout_height="0dp"
+                  android:layout_weight="1"
+                  android:padding="16dp">
+
+                  <LinearLayout
+                      android:layout_width="match_parent"
+                      android:layout_height="wrap_content"
+                      android:orientation="vertical">
+
+                      <TextView
+                          android:id="@+id/tvDetailTitle"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:text="عنوان المقال"
+                          android:textColor="@color/text_dark"
+                          android:textSize="17sp"
+                          android:textStyle="bold"
+                          android:layout_marginBottom="12dp" />
+
+                      <com.google.android.material.button.MaterialButton
+                          android:id="@+id/btnDownloadPdf"
+                          android:layout_width="match_parent"
+                          android:layout_height="52dp"
+                          android:text="📥 تحميل المذكرة / المراجعة PDF الآن"
+                          android:textSize="14sp"
+                          android:textStyle="bold"
+                          app:backgroundTint="#059669"
+                          app:cornerRadius="14dp"
+                          android:layout_marginBottom="16dp" />
+
+                      <TextView
+                          android:id="@+id/tvDetailBody"
+                          android:layout_width="match_parent"
+                          android:layout_height="wrap_content"
+                          android:textColor="@color/text_dark"
+                          android:textSize="14sp"
+                          android:lineSpacingMultiplier="1.45" />
+                  </LinearLayout>
+              </ScrollView>
+
+              <FrameLayout
+                  android:id="@+id/adBannerDetail"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:background="@color/surface_white" />
+          </LinearLayout>
+          EOF
+      - name: Write Native Kotlin Classes
+        run: |
+          cd "$GITHUB_WORKSPACE/native_app/app/src/main/java/com/pro/ap4016842/skn"
+
+          cat << 'EOF' > FaniApplication.kt
+          package com.pro.ap4016842.skn
+
+          import android.app.Application
+          import com.google.android.gms.ads.MobileAds
+          import com.onesignal.OneSignal
+          import com.onesignal.debug.LogLevel
+          import kotlinx.coroutines.CoroutineScope
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+
+          class FaniApplication : Application() {
+              override fun onCreate() {
+                  super.onCreate()
+                  MobileAds.initialize(this) {}
+                  OneSignal.Debug.logLevel = LogLevel.NONE
+                  OneSignal.initWithContext(this, "e405d6b4-3828-482c-b294-5a77c30cdd9a")
+                  CoroutineScope(Dispatchers.IO).launch {
+                      OneSignal.Notifications.requestPermission(true)
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > Models.kt
+          package com.pro.ap4016842.skn
+
+          data class SectionItem(
+              val title: String,
+              val tag: String,
+              val emoji: String,
+              val views: String,
+              val btnText: String,
+              val bannerColor: String,
+              val btnColor: String,
+              val blogUrl: String,
+              val labelFilter: String,
+              val isExternal: Boolean = false
+          )
+
+          data class ArticleItem(
+              val title: String,
+              val htmlContent: String,
+              val pdfUrl: String,
+              val publishedDate: String
+          )
+          EOF
+
+          cat << 'EOF' > AdHelper.kt
+          package com.pro.ap4016842.skn
+
+          import android.app.Activity
+          import android.content.Context
+          import android.widget.FrameLayout
+          import com.google.android.gms.ads.AdRequest
+          import com.google.android.gms.ads.AdSize
+          import com.google.android.gms.ads.AdView
+          import com.google.android.gms.ads.LoadAdError
+          import com.google.android.gms.ads.interstitial.InterstitialAd
+          import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
+          import com.google.android.gms.ads.rewarded.RewardedAd
+          import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
+
+          object AdHelper {
+              const val BANNER_ID = "ca-app-pub-4314198432903878/9000159015"
+              const val INTERSTITIAL_ID = "ca-app-pub-4314198432903878/1173639886"
+              const val REWARDED_ID = "ca-app-pub-4314198432903878/4841422157"
+
+              private var interstitialAd: InterstitialAd? = null
+              private var rewardedAd: RewardedAd? = null
+              private var navCount = 0
+              private var lastInterstitialTime = 0L
+
+              fun loadBanner(context: Context, container: FrameLayout) {
+                  val adView = AdView(context)
+                  adView.adUnitId = BANNER_ID
+                  adView.setAdSize(AdSize.BANNER)
+                  container.removeAllViews()
+                  container.addView(adView)
+                  adView.loadAd(AdRequest.Builder().build())
+              }
+
+              fun preloadInterstitial(context: Context) {
+                  if (interstitialAd != null) return
+                  InterstitialAd.load(context, INTERSTITIAL_ID, AdRequest.Builder().build(),
+                      object : InterstitialAdLoadCallback() {
+                          override fun onAdLoaded(ad: InterstitialAd) {
+                              interstitialAd = ad
+                          }
+                          override fun onAdFailedToLoad(err: LoadAdError) {
+                              interstitialAd = null
+                          }
+                      })
+              }
+
+              fun maybeShowInterstitial(activity: Activity) {
+                  navCount++
+                  val now = System.currentTimeMillis()
+                  if (navCount >= 4 && (now - lastInterstitialTime) >= 60_000L && interstitialAd != null) {
+                      navCount = 0
+                      lastInterstitialTime = now
+                      interstitialAd?.show(activity)
+                      interstitialAd = null
+                      preloadInterstitial(activity)
+                  } else if (interstitialAd == null) {
+                      preloadInterstitial(activity)
+                  }
+              }
+
+              fun preloadRewarded(context: Context) {
+                  if (rewardedAd != null) return
+                  RewardedAd.load(context, REWARDED_ID, AdRequest.Builder().build(),
+                      object : RewardedAdLoadCallback() {
+                          override fun onAdLoaded(ad: RewardedAd) {
+                              rewardedAd = ad
+                          }
+                          override fun onAdFailedToLoad(err: LoadAdError) {
+                              rewardedAd = null
+                          }
+                      })
+              }
+
+              fun showRewarded(activity: Activity, onRewarded: () -> Unit) {
+                  val ad = rewardedAd
+                  if (ad != null) {
+                      lastInterstitialTime = System.currentTimeMillis()
+                      navCount = 0
+                      ad.show(activity) {
+                          onRewarded()
+                      }
+                      rewardedAd = null
+                      preloadRewarded(activity)
+                  } else {
+                      preloadRewarded(activity)
+                      onRewarded()
+                  }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > MainActivity.kt
+          package com.pro.ap4016842.skn
+
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.RelativeLayout
+          import android.widget.TextView
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.GridLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import com.google.android.material.button.MaterialButton
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var topHeaderBar: LinearLayout
+              private lateinit var tvStageSubtitle: TextView
+              private lateinit var btnSwitchStage: MaterialButton
+              private lateinit var rvSections: RecyclerView
+              private var currentStage = "diploma"
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+
+                  topHeaderBar = findViewById(R.id.topHeaderBar)
+                  tvStageSubtitle = findViewById(R.id.tvStageSubtitle)
+                  btnSwitchStage = findViewById(R.id.btnSwitchStage)
+                  rvSections = findViewById(R.id.rvSections)
+                  findViewById<TextView>(R.id.tvMarquee).isSelected = true
+
+                  val adContainer = findViewById<FrameLayout>(R.id.adBannerContainer)
+                  AdHelper.loadBanner(this, adContainer)
+                  AdHelper.preloadInterstitial(this)
+                  AdHelper.preloadRewarded(this)
+
+                  rvSections.layoutManager = GridLayoutManager(this, 2)
+
+                  findViewById<LinearLayout>(R.id.cardRaffleGift).setOnClickListener {
+                      openSection("سحب فني برو", "https://hrinnf.blogspot.com", "سحب فني برو")
+                  }
+
+                  findViewById<View>(R.id.cardMinistry).setOnClickListener {
+                      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://moe.gov.eg")))
+                  }
+
+                  btnSwitchStage.setOnClickListener { showStageSelectionDialog() }
+
+                  val prefs = getSharedPreferences("fanni_native_prefs", Context.MODE_PRIVATE)
+                  val savedStage = prefs.getString("selected_stage", "") ?: ""
+                  if (savedStage.isEmpty()) {
+                      applyStage("diploma")
+                      showStageSelectionDialog()
+                  } else {
+                      applyStage(savedStage)
+                  }
+              }
+
+              private fun showStageSelectionDialog() {
+                  val stages = arrayOf(
+                      "🎓 الدبلومات الفنية (الصف الثالث والخامس)",
+                      "🏫 صفوف النقل بالتعليم الفني (3 و 5 سنوات)",
+                      "🏛️ المعاهد والكليات (سكاشن وأدوات)"
+                  )
+                  val keys = arrayOf("diploma", "naql", "institutes")
+
+                  AlertDialog.Builder(this)
+                      .setTitle("اختر مرحلتك الدراسية 🎓")
+                      .setItems(stages) { _, which ->
+                          val chosen = keys[which]
+                          getSharedPreferences("fanni_native_prefs", Context.MODE_PRIVATE)
+                              .edit().putString("selected_stage", chosen).apply()
+                          applyStage(chosen)
+                      }
+                      .setCancelable(true)
+                      .show()
+              }
+
+              private fun applyStage(stage: String) {
+                  currentStage = stage
+                  val (startHex, endHex, subText) = when (stage) {
+                      "naql" -> Triple("#065F46", "#059669", "صفوف النقل • 3 و 5 سنوات")
+                      "institutes" -> Triple("#0369A1", "#0284C7", "المعاهد والكليات الفنية")
+                      else -> Triple("#4338CA", "#6366F1", "الدبلومات الفنية • الصف الثالث والخامس")
+                  }
+
+                  val gd = GradientDrawable(
+                      GradientDrawable.Orientation.TL_BR,
+                      intArrayOf(Color.parseColor(startHex), Color.parseColor(endHex))
+                  )
+                  topHeaderBar.background = gd
+                  window.statusBarColor = Color.parseColor(startHex)
+                  tvStageSubtitle.text = subText
+
+                  val list = getSectionsForStage(stage)
+                  rvSections.adapter = SectionsAdapter(list) { item ->
+                      AdHelper.maybeShowInterstitial(this)
+                      openSection(item.title, item.blogUrl, item.labelFilter)
+                  }
+              }
+
+              private fun openSection(title: String, blogUrl: String, label: String) {
+                  val intent = Intent(this, ArticlesActivity::class.java)
+                  intent.putExtra("SECTION_TITLE", title)
+                  intent.putExtra("BLOG_URL", blogUrl)
+                  intent.putExtra("LABEL_FILTER", label)
+                  startActivity(intent)
+              }
+
+              private fun getSectionsForStage(stage: String): List<SectionItem> {
+                  return when (stage) {
+                      "naql" -> listOf(
+                          SectionItem("مكتبة المذكرات والمراجعات لصفوف النقل 2027", "3 و 5 سنوات", "📚", "62.4K", "تصفح ←", "#059669", "#047857", "https://mktpasfofalnql.blogspot.com", ""),
+                          SectionItem("شروحات المناهج والدروس لصفوف النقل", "3 و 5 سنوات", "🎥", "58.1K", "شاهد ←", "#F59E0B", "#D97706", "https://hrinnf.blogspot.com", "شروحات النقل"),
+                          SectionItem("انصح زميلك وتبادل الخبرات", "مجتمع الطلاب", "💡", "47.6K", "شارك ←", "#EC4899", "#BE185D", "https://hrinnf.blogspot.com", "انصح زميلك"),
+                          SectionItem("منصاتنا وجروبات فيسبوك الرسمية", "تواصل معنا", "📱", "91.0K", "انضم ←", "#1877F2", "#0F4C9C", "https://hrinnf.blogspot.com", "المنصات")
+                      )
+                      "institutes" -> listOf(
+                          SectionItem("مذكرات وملخصات المعاهد الفنية", "سكاشن", "📘", "64.6K", "تصفح ←", "#0284C7", "#0369A1", "https://mktptfany.blogspot.com", ""),
+                          SectionItem("انصح زميلك وتبادل خبرات المعاهد", "مجتمع المعاهد", "🎓", "48.7K", "شارك ←", "#EC4899", "#BE185D", "https://hrinnf.blogspot.com", "انصح زميلك"),
+                          SectionItem("معادلة كلية الهندسة والتجارة", "شروط القبول", "🏛️", "63.4K", "استكشف ←", "#EF4444", "#B91C1C", "https://hrinnf.blogspot.com", "المعادلات"),
+                          SectionItem("مساعد فنير الدراسي 2027", "ذكاء دراسي", "🤖", "52.1K", "ابدأ ←", "#312E81", "#4338CA", "https://hrinnf.blogspot.com", "مساعد فنير")
+                      )
+                      else -> listOf(
+                          SectionItem("مكتبة المذكرات والمراجعات 2027", "3 و 5 سنوات", "📚", "86.4K", "تصفح ←", "#10B981", "#059669", "https://mktptfany.blogspot.com", ""),
+                          SectionItem("شروحات المناهج والدروس 2027", "فيديو وشرح", "👨‍🏫", "74.2K", "شاهد ←", "#F59E0B", "#D97706", "https://hrinnf.blogspot.com", "الشروحات"),
+                          SectionItem("بنك الاختبارات النهائية بالإجابة", "محلولة", "📝", "68.9K", "تدرّب ←", "#6366F1", "#4F46E5", "https://hrinnf.blogspot.com", "الاختبارات"),
+                          SectionItem("خدمات نتائج الامتحانات", "برقم الجلوس", "📊", "94.8K", "استعلم ←", "#059669", "#047857", "https://hrinnf.blogspot.com", "النتائج"),
+                          SectionItem("التنسيق الإلكتروني 2027", "تسجيل الرغبات", "💻", "76.9K", "سجّل ←", "#0284C7", "#0369A1", "https://hrinnf.blogspot.com", "التنسيق"),
+                          SectionItem("معادلة كلية الهندسة والتجارة", "شروط القبول", "🏛️", "63.4K", "استكشف ←", "#EF4444", "#DC2626", "https://hrinnf.blogspot.com", "المعادلات"),
+                          SectionItem("مساعد فنير الدراسي 2027", "ذكاء دراسي", "🤖", "55.0K", "اسأل ←", "#1E1B4B", "#4338CA", "https://hrinnf.blogspot.com", "مساعد فنير"),
+                          SectionItem("انصح زميلك وتبادل الخبرات", "مجتمع الدبلوم", "💡", "49.3K", "شارك ←", "#EC4899", "#BE185D", "https://hrinnf.blogspot.com", "انصح زميلك")
+                      )
+                  }
+              }
+
+              class SectionsAdapter(
+                  private val items: List<SectionItem>,
+                  private val onClick: (SectionItem) -> Unit
+              ) : RecyclerView.Adapter<SectionsAdapter.VH>() {
+
+                  class VH(view: View) : RecyclerView.ViewHolder(view) {
+                      val bannerBox: RelativeLayout = view.findViewById(R.id.bannerBox)
+                      val tvTag: TextView = view.findViewById(R.id.tvTag)
+                      val tvEmoji: TextView = view.findViewById(R.id.tvEmoji)
+                      val tvTitle: TextView = view.findViewById(R.id.tvTitle)
+                      val tvViews: TextView = view.findViewById(R.id.tvViews)
+                      val tvActionBtn: TextView = view.findViewById(R.id.tvActionBtn)
+                  }
+
+                  override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                      val v = LayoutInflater.from(parent.context).inflate(R.layout.item_section_card, parent, false)
+                      return VH(v)
+                  }
+
+                  override fun onBindViewHolder(holder: VH, position: Int) {
+                      val item = items[position]
+                      holder.bannerBox.setBackgroundColor(Color.parseColor(item.bannerColor))
+                      holder.tvActionBtn.setBackgroundColor(Color.parseColor(item.btnColor))
+                      holder.tvTag.text = item.tag
+                      holder.tvEmoji.text = item.emoji
+                      holder.tvTitle.text = item.title
+                      holder.tvViews.text = "👁 ${item.views}"
+                      holder.tvActionBtn.text = item.btnText
+                      holder.itemView.setOnClickListener { onClick(item) }
+                  }
+
+                  override fun getItemCount() = items.size
+              }
+          }
+          EOF
+
+          cat << 'EOF' > ArticlesActivity.kt
+          package com.pro.ap4016842.skn
+
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.view.LayoutInflater
+          import android.view.View
+          import android.view.ViewGroup
+          import android.widget.FrameLayout
+          import android.widget.ImageButton
+          import android.widget.ProgressBar
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.recyclerview.widget.LinearLayoutManager
+          import androidx.recyclerview.widget.RecyclerView
+          import okhttp3.OkHttpClient
+          import okhttp3.Request
+          import org.json.JSONObject
+          import java.util.regex.Pattern
+
+          class ArticlesActivity : AppCompatActivity() {
+
+              private lateinit var rvArticles: RecyclerView
+              private lateinit var progressBar: ProgressBar
+              private lateinit var tvEmpty: TextView
+              private val client = OkHttpClient()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_articles)
+
+                  val title = intent.getStringExtra("SECTION_TITLE") ?: "المقالات"
+                  val blogUrl = intent.getStringExtra("BLOG_URL") ?: "https://hrinnf.blogspot.com"
+                  val label = intent.getStringExtra("LABEL_FILTER") ?: ""
+
+                  findViewById<TextView>(R.id.tvSectionHeaderTitle).text = title
+                  findViewById<ImageButton>(R.id.btnBackArticles).setOnClickListener { finish() }
+
+                  rvArticles = findViewById(R.id.rvArticlesList)
+                  progressBar = findViewById(R.id.progressArticles)
+                  tvEmpty = findViewById(R.id.tvEmptyArticles)
+
+                  rvArticles.layoutManager = LinearLayoutManager(this)
+                  AdHelper.loadBanner(this, findViewById<FrameLayout>(R.id.adBannerArticles))
+
+                  fetchBloggerPosts(blogUrl, label)
+              }
+
+              private fun fetchBloggerPosts(blogUrl: String, label: String) {
+                  val cleanBase = blogUrl.trimEnd('/')
+                  val feedUrl = if (label.isNotEmpty()) {
+                      "$cleanBase/feeds/posts/default/-/${Uri.encode(label)}?alt=json&max-results=30"
+                  } else {
+                      "$cleanBase/feeds/posts/default?alt=json&max-results=30"
+                  }
+
+                  Thread {
+                      try {
+                          val request = Request.Builder().url(feedUrl).build()
+                          val response = client.newCall(request).execute()
+                          val jsonStr = response.body?.string() ?: ""
+                          val articles = parseBloggerJson(jsonStr)
+
+                          runOnUiThread {
+                              progressBar.visibility = View.GONE
+                              if (articles.isEmpty()) {
+                                  tvEmpty.visibility = View.VISIBLE
+                              } else {
+                                  rvArticles.adapter = ArticlesAdapter(articles) { article ->
+                                      val intent = Intent(this, ArticleDetailActivity::class.java)
+                                      intent.putExtra("ARTICLE_TITLE", article.title)
+                                      intent.putExtra("ARTICLE_HTML", article.htmlContent)
+                                      intent.putExtra("ARTICLE_PDF", article.pdfUrl)
+                                      startActivity(intent)
+                                  }
+                              }
+                          }
+                      } catch (e: Exception) {
+                          runOnUiThread {
+                              progressBar.visibility = View.GONE
+                              tvEmpty.text = "تأكد من الاتصال بالإنترنت وحاول مرة أخرى"
+                              tvEmpty.visibility = View.VISIBLE
+                          }
+                      }
+                  }.start()
+              }
+
+              private fun parseBloggerJson(jsonStr: String): List<ArticleItem> {
+                  val list = mutableListOf<ArticleItem>()
+                  val root = JSONObject(jsonStr)
+                  val feed = root.optJSONObject("feed") ?: return list
+                  val entries = feed.optJSONArray("entry") ?: return list
+
+                  for (i in 0 until entries.length()) {
+                      val entry = entries.getJSONObject(i)
+                      val title = entry.optJSONObject("title")?.optString("\$t") ?: "بدون عنوان"
+                      val content = entry.optJSONObject("content")?.optString("\$t")
+                          ?: entry.optJSONObject("summary")?.optString("\$t") ?: ""
+                      val published = entry.optJSONObject("published")?.optString("\$t")?.take(10) ?: ""
+                      val pdfLink = extractDownloadLink(content)
+                      list.add(ArticleItem(title, content, pdfLink, published))
+                  }
+                  return list
+              }
+
+              private fun extractDownloadLink(html: String): String {
+                  val pattern = Pattern.compile("href=[\"'](https?://[^\"']+)[\"']", Pattern.CASE_INSENSITIVE)
+                  val matcher = pattern.matcher(html)
+                  var fallbackDrive = ""
+                  while (matcher.find()) {
+                      val url = matcher.group(1) ?: continue
+                      val lower = url.lowercase()
+                      if (lower.endsWith(".pdf") || lower.contains("drive.google.com") || lower.contains("mediafire.com")) {
+                          if (lower.contains("drive.google.com/file/d/")) {
+                              val idMatch = Pattern.compile("/d/([a-zA-Z0-9_-]+)").matcher(url)
+                              if (idMatch.find()) {
+                                  return "https://drive.google.com/uc?export=download&id=${idMatch.group(1)}"
+                              }
+                          }
+                          fallbackDrive = url
+                      }
+                  }
+                  return fallbackDrive
+              }
+
+              class ArticlesAdapter(
+                  private val items: List<ArticleItem>,
+                  private val onClick: (ArticleItem) -> Unit
+              ) : RecyclerView.Adapter<ArticlesAdapter.VH>() {
+
+                  class VH(view: View) : RecyclerView.ViewHolder(view) {
+                      val tvTitle: TextView = view.findViewById(R.id.tvArticleTitle)
+                      val tvDate: TextView = view.findViewById(R.id.tvArticleDate)
+                  }
+
+                  override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+                      val v = LayoutInflater.from(parent.context).inflate(R.layout.item_article, parent, false)
+                      return VH(v)
+                  }
+
+                  override fun onBindViewHolder(holder: VH, position: Int) {
+                      val item = items[position]
+                      holder.tvTitle.text = item.title
+                      holder.tvDate.text = if (item.pdfUrl.isNotEmpty()) {
+                          "📥 مذكرة PDF جاهزة للتحميل • ${item.publishedDate}"
+                      } else {
+                          "📖 اضغط لقراءة التفاصيل كاملة • ${item.publishedDate}"
+                      }
+                      holder.itemView.setOnClickListener { onClick(item) }
+                  }
+
+                  override fun getItemCount() = items.size
+              }
+          }
+          EOF
+
+          cat << 'EOF' > ArticleDetailActivity.kt
+          package com.pro.ap4016842.skn
+
+          import android.app.DownloadManager
+          import android.content.Context
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Environment
+          import android.text.Html
+          import android.text.method.LinkMovementMethod
+          import android.view.View
+          import android.widget.FrameLayout
+          import android.widget.ImageButton
+          import android.widget.TextView
+          import android.widget.Toast
+          import androidx.appcompat.app.AlertDialog
+          import androidx.appcompat.app.AppCompatActivity
+          import com.google.android.material.button.MaterialButton
+
+          class ArticleDetailActivity : AppCompatActivity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_article_detail)
+
+                  val title = intent.getStringExtra("ARTICLE_TITLE") ?: ""
+                  val html = intent.getStringExtra("ARTICLE_HTML") ?: ""
+                  val pdfUrl = intent.getStringExtra("ARTICLE_PDF") ?: ""
+
+                  findViewById<ImageButton>(R.id.btnBackDetail).setOnClickListener { finish() }
+                  findViewById<TextView>(R.id.tvDetailTitle).text = title
+
+                  val tvBody = findViewById<TextView>(R.id.tvDetailBody)
+                  tvBody.text = Html.fromHtml(html, Html.FROM_HTML_MODE_COMPACT)
+                  tvBody.movementMethod = LinkMovementMethod.getInstance()
+
+                  val btnDownload = findViewById<MaterialButton>(R.id.btnDownloadPdf)
+                  if (pdfUrl.isEmpty()) {
+                      btnDownload.visibility = View.GONE
+                  } else {
+                      btnDownload.visibility = View.VISIBLE
+                      btnDownload.setOnClickListener {
+                          askUserBeforeRewardedAd(title, pdfUrl)
+                      }
+                  }
+
+                  AdHelper.loadBanner(this, findViewById<FrameLayout>(R.id.adBannerDetail))
+                  AdHelper.preloadRewarded(this)
+              }
+
+              private fun askUserBeforeRewardedAd(title: String, pdfUrl: String) {
+                  AlertDialog.Builder(this)
+                      .setTitle("تحميل المذكرة مجاناً 📥")
+                      .setMessage("هل ترغب في مشاهدة إعلان فيديو قصير لبدء تحميل المذكرة مباشرة على هاتفك؟")
+                      .setPositiveButton("مشاهدة وتحميل") { _, _ ->
+                          AdHelper.showRewarded(this) {
+                              startFileDownload(pdfUrl, title)
+                          }
+                      }
+                      .setNegativeButton("إلغاء", null)
+                      .show()
+              }
+
+              private fun startFileDownload(url: String, title: String) {
+                  try {
+                      val safeName = title.replace(Regex("[^\\w\\u0600-\\u06FF\\s-]"), "").take(45).trim().ifEmpty { "FaniPro_File" } + ".pdf"
+                      val request = DownloadManager.Request(Uri.parse(url))
+                          .setTitle(safeName)
+                          .setDescription("جاري تحميل المذكرة من تطبيق فني برو...")
+                          .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                          .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+                          .setAllowedOverMetered(true)
+
+                      val dm = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                      dm.enqueue(request)
+                      Toast.makeText(this, "بدأ التحميل! تابع شريط الإشعارات بالأعلى 📥", Toast.LENGTH_LONG).show()
+                  } catch (e: Exception) {
+                      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                  }
+              }
+          }
+          EOF
+
+      - name: Build Signed Native AAB & APK
+        run: |
+          cd "$GITHUB_WORKSPACE/native_app"
+          chmod +x gradlew
+          ./gradlew bundleRelease assembleRelease
+
+          echo "=== Verifying AD_ID Inside Native AAB ==="
+          curl -L -s -o bundletool.jar https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar
+          if ! java -jar bundletool.jar dump manifest --bundle=app/build/outputs/bundle/release/app-release.aab | grep -q "com.google.android.gms.permission.AD_ID"; then
+            echo "CRITICAL ERROR: AD_ID permission is MISSING inside app-release.aab!"
+            exit 1
+          fi
+          echo "SUCCESS: AD_ID is 100% confirmed inside native app-release.aab!"
+
+      - name: Upload Native App Bundles to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.7.0-native-build-${{ github.run_number }}
+          name: Fani Pro Native v1.7.0 (Build #${{ github.run_number }})
+          files: |
+            native_app/app/build/outputs/bundle/release/app-release.aab
+            native_app/app/build/outputs/apk/release/app-release.apk
+            native_app/app/build/outputs/mapping/release/mapping.txt
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
