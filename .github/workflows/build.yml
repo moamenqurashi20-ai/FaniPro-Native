@@ -1,4 +1,4 @@
-name: Build Fani Pro Native AAB & APK
+name: Build Fani Pro Native Test APK
 
 on:
   workflow_dispatch:
@@ -18,58 +18,26 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
-      - name: Setup Android SDK & Gradle Wrapper
+      - name: Setup Android SDK & Create Directories
         run: |
           export PATH=$PATH:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools
           yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0"
-          mkdir -p "$GITHUB_WORKSPACE/native_app"
-          cd "$GITHUB_WORKSPACE/native_app"
-          gradle wrapper --gradle-version 8.9
-
-      - name: Create Native Android Project Structure
-        run: |
-          cd "$GITHUB_WORKSPACE/native_app"
-          mkdir -p app/src/main/java/com/pro/ap4016842/skn
-          mkdir -p app/src/main/res/layout
-          mkdir -p app/src/main/res/values
-          mkdir -p app/src/main/res/drawable
-          mkdir -p app/src/main/res/font
+          mkdir -p "$GITHUB_WORKSPACE/native_app/app/src/main/java/com/pro/ap4016842/skn"
+          mkdir -p "$GITHUB_WORKSPACE/native_app/app/src/main/res/layout"
+          mkdir -p "$GITHUB_WORKSPACE/native_app/app/src/main/res/values"
+          mkdir -p "$GITHUB_WORKSPACE/native_app/app/src/main/res/drawable"
 
           for folder in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-            mkdir -p "app/src/main/res/$folder"
+            mkdir -p "$GITHUB_WORKSPACE/native_app/app/src/main/res/$folder"
             if [ -f "$GITHUB_WORKSPACE/icon.png" ]; then
-              cp "$GITHUB_WORKSPACE/icon.png" "app/src/main/res/$folder/ic_launcher.png"
+              cp "$GITHUB_WORKSPACE/icon.png" "$GITHUB_WORKSPACE/native_app/app/src/main/res/$folder/ic_launcher.png"
             elif [ -f "$GITHUB_WORKSPACE/splash.png" ]; then
-              cp "$GITHUB_WORKSPACE/splash.png" "app/src/main/res/$folder/ic_launcher.png"
+              cp "$GITHUB_WORKSPACE/splash.png" "$GITHUB_WORKSPACE/native_app/app/src/main/res/$folder/ic_launcher.png"
             fi
           done
 
-          if [ -f "$GITHUB_WORKSPACE/splash.png" ]; then
-            cp "$GITHUB_WORKSPACE/splash.png" "app/src/main/res/drawable/splash_logo.png"
-          elif [ -f "$GITHUB_WORKSPACE/icon.png" ]; then
-            cp "$GITHUB_WORKSPACE/icon.png" "app/src/main/res/drawable/splash_logo.png"
-          fi
-
-      - name: Prepare Signing Key
-        run: |
-          KEY_PATH=$(find "$GITHUB_WORKSPACE" -maxdepth 1 -type f \( -name "my-key.jks" -o -name "*.jks" \) | head -n 1)
-          if [ -z "$KEY_PATH" ]; then
-            echo "ERROR: my-key.jks not found in repository!"
-            exit 1
-          fi
-          cp "$KEY_PATH" "$GITHUB_WORKSPACE/native_app/app/upload-keystore.jks"
-          ACTUAL_ALIAS=$(keytool -list -v -keystore "$GITHUB_WORKSPACE/native_app/app/upload-keystore.jks" -storepass FaniPro2026 | grep "Alias name:" | head -n 1 | awk '{print $3}')
-          if [ -z "$ACTUAL_ALIAS" ]; then ACTUAL_ALIAS="upload"; fi
-
-          cat << EOF > "$GITHUB_WORKSPACE/native_app/key.properties"
-          storePassword=FaniPro2026
-          keyPassword=FaniPro2026
-          keyAlias=$ACTUAL_ALIAS
-          storeFile=upload-keystore.jks
-          EOF
-
-      - name: Write Gradle Configurations
+      - name: Write Gradle Configurations & Generate Wrapper
         run: |
           cd "$GITHUB_WORKSPACE/native_app"
 
@@ -107,18 +75,9 @@ jobs:
           EOF
 
           cat << 'EOF' > app/build.gradle.kts
-          import java.util.Properties
-          import java.io.FileInputStream
-
           plugins {
               id("com.android.application")
               id("org.jetbrains.kotlin.android")
-          }
-
-          val keystoreProperties = Properties()
-          val keystorePropertiesFile = rootProject.file("key.properties")
-          if (keystorePropertiesFile.exists()) {
-              keystoreProperties.load(FileInputStream(keystorePropertiesFile))
           }
 
           android {
@@ -134,21 +93,9 @@ jobs:
                   multiDexEnabled = true
               }
 
-              signingConfigs {
-                  create("release") {
-                      keyAlias = keystoreProperties.getProperty("keyAlias")
-                      keyPassword = keystoreProperties.getProperty("keyPassword")
-                      storeFile = file(keystoreProperties.getProperty("storeFile"))
-                      storePassword = keystoreProperties.getProperty("storePassword")
-                  }
-              }
-
               buildTypes {
                   release {
-                      signingConfig = signingConfigs.getByName("release")
-                      isMinifyEnabled = true
-                      isShrinkResources = true
-                      proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+                      isMinifyEnabled = false
                   }
               }
 
@@ -177,12 +124,7 @@ jobs:
           }
           EOF
 
-          cat << 'EOF' > app/proguard-rules.pro
-          -keep class com.google.android.gms.ads.** { *; }
-          -keep class com.onesignal.** { *; }
-          -dontwarn com.onesignal.**
-          -dontwarn com.google.android.gms.**
-          EOF
+          gradle wrapper --gradle-version 8.9
 
       - name: Write AndroidManifest, Colors & Themes
         run: |
@@ -199,7 +141,7 @@ jobs:
               <application
                   android:name=".FaniApplication"
                   android:allowBackup="true"
-                  android:icon="@mipmap/ic_launcher"
+                  android:icon="@android:drawable/sym_def_app_icon"
                   android:label="فني برو"
                   android:supportsRtl="true"
                   android:usesCleartextTraffic="true"
@@ -232,6 +174,10 @@ jobs:
           </manifest>
           EOF
 
+          if [ -f "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" ]; then
+            sed -i 's|@android:drawable/sym_def_app_icon|@mipmap/ic_launcher|g' app/src/main/AndroidManifest.xml
+          fi
+
           cat << 'EOF' > app/src/main/res/values/colors.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
@@ -261,7 +207,8 @@ jobs:
               </style>
           </resources>
           EOF
-      - name: Write Native XML Layouts & Vector Drawables
+
+      - name: Write Native XML Layouts & Drawables
         run: |
           cd "$GITHUB_WORKSPACE/native_app"
 
@@ -303,13 +250,11 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
               xmlns:app="http://schemas.android.com/apk/res-auto"
-              xmlns:ads="http://schemas.android.com/apk/res-auto"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
               android:orientation="vertical"
               android:background="@color/bg_light">
 
-              <!-- الهيدر العلوي -->
               <LinearLayout
                   android:id="@+id/topHeaderBar"
                   android:layout_width="match_parent"
@@ -322,7 +267,7 @@ jobs:
                   <ImageView
                       android:layout_width="36dp"
                       android:layout_height="36dp"
-                      android:src="@mipmap/ic_launcher"
+                      android:src="@android:drawable/sym_def_app_icon"
                       android:background="@android:color/white"
                       android:padding="2dp"
                       android:contentDescription="شعار فني برو" />
@@ -367,7 +312,6 @@ jobs:
                       android:insetBottom="0dp" />
               </LinearLayout>
 
-              <!-- الشريط المتحرك -->
               <LinearLayout
                   android:id="@+id/tickerContainer"
                   android:layout_width="match_parent"
@@ -404,7 +348,6 @@ jobs:
                       android:textStyle="bold" />
               </LinearLayout>
 
-              <!-- المحتوى القابل للتمرير -->
               <androidx.core.widget.NestedScrollView
                   android:layout_width="match_parent"
                   android:layout_height="0dp"
@@ -417,7 +360,6 @@ jobs:
                       android:orientation="vertical"
                       android:padding="12dp">
 
-                      <!-- كارت سحب فني برو الذهبي -->
                       <LinearLayout
                           android:id="@+id/cardRaffleGift"
                           android:layout_width="match_parent"
@@ -481,14 +423,12 @@ jobs:
                               android:textStyle="bold" />
                       </LinearLayout>
 
-                      <!-- شبكة أقسام المرحلة -->
                       <androidx.recyclerview.widget.RecyclerView
                           android:id="@+id/rvSections"
                           android:layout_width="match_parent"
                           android:layout_height="wrap_content"
                           android:nestedScrollingEnabled="false" />
 
-                      <!-- كارت خدمات الوزارة -->
                       <com.google.android.material.card.MaterialCardView
                           android:id="@+id/cardMinistry"
                           android:layout_width="match_parent"
@@ -541,7 +481,6 @@ jobs:
                   </LinearLayout>
               </androidx.core.widget.NestedScrollView>
 
-              <!-- بانر AdMob في الأسفل بأمان تام -->
               <FrameLayout
                   android:id="@+id/adBannerContainer"
                   android:layout_width="match_parent"
@@ -1436,28 +1375,18 @@ jobs:
           }
           EOF
 
-      - name: Build Signed Native AAB & APK
+      - name: Build Test APK
         run: |
           cd "$GITHUB_WORKSPACE/native_app"
           chmod +x gradlew
-          ./gradlew bundleRelease assembleRelease
+          ./gradlew assembleDebug
 
-          echo "=== Verifying AD_ID Inside Native AAB ==="
-          curl -L -s -o bundletool.jar https://github.com/google/bundletool/releases/download/1.17.2/bundletool-all-1.17.2.jar
-          if ! java -jar bundletool.jar dump manifest --bundle=app/build/outputs/bundle/release/app-release.aab | grep -q "com.google.android.gms.permission.AD_ID"; then
-            echo "CRITICAL ERROR: AD_ID permission is MISSING inside app-release.aab!"
-            exit 1
-          fi
-          echo "SUCCESS: AD_ID is 100% confirmed inside native app-release.aab!"
-
-      - name: Upload Native App Bundles to GitHub Releases
+      - name: Upload Test APK to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.0-native-build-${{ github.run_number }}
-          name: Fani Pro Native v1.7.0 (Build #${{ github.run_number }})
+          tag_name: v1.7.0-test-${{ github.run_number }}
+          name: Fani Pro Native Test (Build #${{ github.run_number }})
           files: |
-            native_app/app/build/outputs/bundle/release/app-release.aab
-            native_app/app/build/outputs/apk/release/app-release.apk
-            native_app/app/build/outputs/mapping/release/mapping.txt
+            native_app/app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
